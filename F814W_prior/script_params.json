@@ -1,0 +1,20 @@
+{
+    "dataset": "PSFDataset",
+    "optimizer": "Adam",
+    "learning_rate": 0.0001,
+    "ema_decay": null,
+    "learning_rate_decay": null,
+    "iterations_per_epoch": null,
+    "batch_size": 32,
+    "shuffle": true,
+    "epochs": 50,
+    "max_time": Infinity,
+    "warmup": 0,
+    "clip": 1.0,
+    "checkpoint_every": 10,
+    "models_to_keep": 1,
+    "seed": null,
+    "path": "sbm_psf_m_2/",
+    "model_name": "",
+    "name_prefix": null
+}

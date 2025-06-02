@@ -43,7 +43,7 @@ def _optimize_positions(system, save_dir, name, fit_sky=True):
         system.variance.detach().cpu().numpy(),
         system.mask.detach().cpu().numpy(),
         system.sample().detach().cpu().numpy(),
-        system.psf_model.detach().cpu().numpy(),
+        system.psf.image.value.detach().cpu().numpy(),
         save_dir,
         name,
     )
@@ -51,7 +51,7 @@ def _optimize_positions(system, save_dir, name, fit_sky=True):
     print("position time", time() - start)
 
 
-def _sample_psf(system, psfmodel, B, corrector_steps, save_dir, basename, name, steps=2048):
+def _sample_psf(system, psfmodel, B, corrector_steps, save_dir, name, steps=2048):
     start = time()
     system.starf_mode = "param"
     system.to_static(local_only=False)
@@ -85,24 +85,25 @@ def _sample_psf(system, psfmodel, B, corrector_steps, save_dir, basename, name, 
         system.variance.detach().cpu().numpy(),
         system.mask.detach().cpu().numpy(),
         system.sample().detach().cpu().numpy(),
-        system.psf_model.detach().cpu().numpy(),
+        system.psf.image.value.detach().cpu().numpy(),
         save_dir,
-        basename,
         name,
     )
     print(f"PSF sampling log likelihood: {system.log_likelihood().item():.2e}")
     print("psf sample time", time() - start)
 
-    for cutout in system.cutouts:
-        cutout.psf.image = cutout.psf.image.meta.posterior_samples.squeeze()
-        del cutout.psf.image.meta.posterior_samples
+    system.psf.image = system.psf.image.meta.posterior_samples.squeeze()
+    del system.psf.image.meta.posterior_samples
 
 
 def sample_cutout_posteriors(data, mask, err, sky, exposure_time, save_dir):
 
+    if not os.path.exists(save_dir):
+        os.makedirs(save_dir)
+
     # Load the PSF prior
     ###############################################################
-    prior_mean = np.clip(np.load("F814W_prior/prior_mean.npy"), a_min=1e-3, a_max=None)
+    prior_mean = np.load("F814W_prior/prior_mean.npy")
     prior_mean = torch.tensor(prior_mean, dtype=DTYPE, device=DEVICE).squeeze()
     psf_upsample = 4
     psf_size = prior_mean.shape[-1]
@@ -154,24 +155,24 @@ def sample_cutout_posteriors(data, mask, err, sky, exposure_time, save_dir):
         psf_upsample=psf_upsample,
     )
 
-    system.meta.prior_mean = prior_mean
+    system.meta.prior_mean = torch.clamp(prior_mean, min=1e-3, max=None)
     system.variance_scale = 1.0
     system.to_static(local_only=False)
     system.to(dtype=DTYPE, device=DEVICE)
 
     print(system)
-    system.graphviz(saveto="model_graph.png")
+    system.graphviz(saveto=os.path.join(save_dir, "model_graph.png"))
     print("setup time", time() - start)
 
-    # Optimize star positions (gaussian psf)
+    # Optimize star position (gaussian psf)
     ###############################################################
-    print("Optimizing star positions (gaussian psf)")
+    print("Optimizing star position (gaussian psf)")
     _optimize_positions(system, save_dir, "init_gauss", fit_sky=False)
 
-    # Optimize star positions (prior psf)
+    # Optimize star position (prior psf)
     ###############################################################
-    print("Optimizing star positions (mean prior psf)")
-    system.psf.image = prior_mean.abs()
+    print("Optimizing star position (mean prior psf)")
+    system.psf.image = prior_mean.abs() / prior_mean.abs().max()
     _optimize_positions(system, save_dir, "init_prior")
     bad_regions = mask_bad_regions(
         system.residuals().detach().cpu().numpy(),
@@ -180,13 +181,13 @@ def sample_cutout_posteriors(data, mask, err, sky, exposure_time, save_dir):
     )
     system.meta.bad_obj_mask = torch.tensor(bad_regions, dtype=torch.bool, device=DEVICE)
 
-    # Sample PSF for each cutout
+    # Sample PSF fit nuisance parameters
     ###############################################################
     start = time()
     ngibbs = 3
 
     for g in range(ngibbs):
-        if g == 0:
+        if g == 0:  # anneal on first gibbs step
             system.anneal = torch.median(system.variance) * 4
             system.variance_scale = 2.0
             system.center_mask = True
@@ -203,11 +204,12 @@ def sample_cutout_posteriors(data, mask, err, sky, exposure_time, save_dir):
             system.variance_scale = 1.0
             system.center_mask = False
 
-        # center and abs the psf
+        # Mask bad regions of image
         bad_regions = mask_bad_regions(
             system.residuals().detach().cpu().numpy(), system._mask.detach().cpu().numpy()
         )
         system.meta.bad_obj_mask = torch.tensor(bad_regions, dtype=torch.bool, device=DEVICE)
+        # center and abs the psf
         system.psf.image = np.clip(
             center_img(
                 (system.psf.image.value / torch.max(system.psf.image.value)).detach().cpu().numpy()
@@ -237,7 +239,7 @@ def sample_cutout_posteriors(data, mask, err, sky, exposure_time, save_dir):
 
 
 if __name__ == "__main__":
-    D = np.load("demo_data.npy")
+    D = np.load("demo_data.npz")
     sample_cutout_posteriors(
         data=D["data"],
         mask=D["mask"],
