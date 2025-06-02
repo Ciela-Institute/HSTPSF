@@ -96,7 +96,7 @@ def _sample_psf(system, psfmodel, B, corrector_steps, save_dir, name, steps=2048
     del system.psf.image.meta.posterior_samples
 
 
-def sample_cutout_posteriors(data, mask, err, sky, exposure_time, save_dir):
+def sample_psf_posterior(data, mask, err, sky, exposure_time, save_dir):
 
     if not os.path.exists(save_dir):
         os.makedirs(save_dir)
@@ -240,7 +240,7 @@ def sample_cutout_posteriors(data, mask, err, sky, exposure_time, save_dir):
 
 if __name__ == "__main__":
     D = np.load("demo_data.npz")
-    sample_cutout_posteriors(
+    sample_psf_posterior(
         data=D["data"],
         mask=D["mask"],
         err=D["err"],
