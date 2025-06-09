@@ -1,8 +1,7 @@
 import torch
-from caustics.utils import meshgrid
-from caustics import Module, forward, Param
-import caustics
+from caskade import Module, forward, Param
 from torch.nn.functional import avg_pool2d
+from utils import meshgrid, Pixelated
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 DTYPE = torch.float64
@@ -30,7 +29,7 @@ class Cutout(Module):
         self.mask = torch.as_tensor(mask, device=DEVICE, dtype=torch.bool)
         self.variance = torch.as_tensor(variance, device=DEVICE, dtype=DTYPE)
         self.upsample = upsample
-        self.psf = caustics.Pixelated(
+        self.psf = Pixelated(
             name="PSF",
             x0=0.0,
             y0=0.0,

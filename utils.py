@@ -1,3 +1,4 @@
+from typing import Tuple, Union, Annotated, Optional
 from time import time
 import os
 
@@ -7,8 +8,7 @@ from matplotlib.gridspec import GridSpec
 import matplotlib.pyplot as plt
 from matplotlib.colors import LogNorm
 from scipy.stats import norm, kstest
-
-
+from caskade import Module, Param, forward
 from scipy.signal import convolve2d
 
 try:
@@ -119,6 +119,215 @@ def plot_model(data, var, mask, model, sample, save_dir, name):
 
     plt.savefig(os.path.join(save_dir, f"psf_model_{name}.png"), bbox_inches="tight")
     plt.close()
+
+
+def meshgrid(
+    pixelscale, nx, ny=None, device=None, dtype=torch.float32
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """
+    Generates a 2D meshgrid based on the provided pixelscale and dimensions.
+
+    Copied from `caustics.utils.meshgrid`.
+
+    Parameters
+    ----------
+    pixelscale: float
+        The scale of the meshgrid in each dimension.
+    nx: int
+        The number of grid points along the x-axis.
+    ny: int
+        The number of grid points along the y-axis.
+    device: torch.device, optional
+        The device on which to create the tensor. Defaults to None.
+    dtype: torch.dtype, optional
+        The desired data type of the tensor. Defaults to torch.float32.
+
+    Returns
+    -------
+    Tuple: [Tensor, Tensor]
+        The generated meshgrid as a tuple of Tensors.
+    """
+    if ny is None:
+        ny = nx
+    xs = torch.linspace(-1, 1, nx, device=device, dtype=dtype) * pixelscale * (nx - 1) / 2  # fmt: skip
+    ys = torch.linspace(-1, 1, ny, device=device, dtype=dtype) * pixelscale * (ny - 1) / 2  # fmt: skip
+    return torch.meshgrid([xs, ys], indexing="xy")
+
+
+def interp2d(
+    im: torch.Tensor,
+    x: torch.Tensor,
+    y: torch.Tensor,
+) -> torch.Tensor:
+    """
+    Interpolates a 2D image at specified coordinates. Similar to
+    `torch.nn.functional.grid_sample` with `align_corners=False`.
+
+    Parameters
+    ----------
+    im: Tensor
+        A 2D tensor representing the image.
+    x: Tensor
+        A 0D or 1D tensor of x coordinates at which to interpolate.
+    y: Tensor
+        A 0D or 1D tensor of y coordinates at which to interpolate.
+
+    Returns
+    -------
+    Tensor
+        Tensor with the same shape as `x` and `y` containing the interpolated
+        values.
+    """
+
+    idxs_out_of_bounds = (y < -1) | (y > 1) | (x < -1) | (x > 1)
+
+    # Convert coordinates to pixel indices
+    h, w = im.shape
+    x = 0.5 * ((x + 1) * w - 1)
+    y = 0.5 * ((y + 1) * h - 1)
+
+    x0 = x.floor().long()
+    y0 = y.floor().long()
+    x1 = x0 + 1
+    y1 = y0 + 1
+    x0 = x0.clamp(0, w - 2)
+    x1 = x1.clamp(1, w - 1)
+    y0 = y0.clamp(0, h - 2)
+    y1 = y1.clamp(1, h - 1)
+
+    fa = im[y0, x0]
+    fb = im[y1, x0]
+    fc = im[y0, x1]
+    fd = im[y1, x1]
+
+    wa = (x1 - x) * (y1 - y)
+    wb = (x1 - x) * (y - y0)
+    wc = (x - x0) * (y1 - y)
+    wd = (x - x0) * (y - y0)
+
+    result = fa * wa + fb * wb + fc * wc + fd * wd
+
+    result = torch.where(idxs_out_of_bounds, torch.zeros_like(result), result)
+
+    return result
+
+
+class Pixelated(Module):
+    """
+    ``Pixelated`` represents the brightness profile of source
+    with a pixelated grid of intensity values.
+
+    Adapted from `caustics.Pixelated`.
+
+    Attributes
+    ----------
+    x0 : Tensor, optional
+        The x-coordinate of the source image's center.
+
+       *Unit: arcsec*
+
+    y0 : Tensor, optional
+        The y-coordinate of the source image's center.
+
+        *Unit: arcsec*
+
+    image : Tensor, optional
+        The source image from which brightness values will be interpolated.
+
+        *Unit: flux*
+
+    pixelscale : Tensor, optional
+        The pixelscale of the source image in the lens plane.
+
+        *Unit: arcsec/pixel*
+
+    shape : Tuple of ints, optional
+        The shape of the source image.
+
+    """
+
+    def __init__(
+        self,
+        image: Annotated[
+            Optional[torch.Tensor],
+            "The source image from which brightness values will be interpolated.",
+            True,
+        ] = None,
+        x0: Annotated[
+            Optional[Union[torch.Tensor, float]],
+            "The x-coordinate of the source image's center.",
+            True,
+        ] = None,
+        y0: Annotated[
+            Optional[Union[torch.Tensor, float]],
+            "The y-coordinate of the source image's center.",
+            True,
+        ] = None,
+        pixelscale: Annotated[
+            Optional[Union[torch.Tensor, float]],
+            "The pixelscale of the source image in the lens plane",
+            True,
+            "arcsec/pixel",
+        ] = None,
+        shape: Annotated[Optional[tuple[int, ...]], "The shape of the source image."] = None,
+        name=None,
+    ):
+        if image is not None and image.ndim not in [2, 3]:
+            raise ValueError(
+                f"image must be 2D or 3D (channels first). Received a {image.ndim}D tensor)"
+            )
+        elif shape is not None and len(shape) not in [2, 3]:
+            raise ValueError(f"shape must be specify 2D or 3D tensors. Received shape={shape}")
+        super().__init__(name=name)
+        self.x0 = Param("x0", x0, units="arcsec")
+        self.y0 = Param("y0", y0, units="arcsec")
+        self.image = Param("image", image, shape, units="flux")
+        self.pixelscale = Param("pixelscale", pixelscale, units="arcsec/pixel", valid=(0, None))
+
+    @forward
+    def brightness(
+        self,
+        x,
+        y,
+        x0: Annotated[torch.Tensor, "Param"],
+        y0: Annotated[torch.Tensor, "Param"],
+        image: Annotated[torch.Tensor, "Param"],
+        pixelscale: Annotated[torch.Tensor, "Param"],
+    ):
+        """
+        Implements the `brightness` method for `Pixelated`.
+        The brightness at a given point is determined
+        by interpolating values from the source image.
+
+        Parameters
+        ----------
+        x : Tensor
+            The x-coordinate(s) at which to calculate the source brightness.
+            This could be a single value or a tensor of values.
+
+            *Unit: arcsec*
+
+        y : Tensor
+            The y-coordinate(s) at which to calculate the source brightness.
+            This could be a single value or a tensor of values.
+
+            *Unit: arcsec*
+
+        Returns
+        -------
+        Tensor
+            The brightness of the source at the given coordinate(s).
+
+            *Unit: flux*
+
+        """
+        fov_x = pixelscale * image.shape[1]
+        fov_y = pixelscale * image.shape[0]
+        return interp2d(
+            image,
+            (x - x0).view(-1) / fov_x * 2,
+            (y - y0).view(-1) / fov_y * 2,
+        ).reshape(x.shape)
 
 
 def skycoord_in_image(skycoord, wcs, image_shape):
