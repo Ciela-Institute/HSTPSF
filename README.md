@@ -42,7 +42,7 @@ with fits.open("j9op01l8q_flt.fits") as hdu:
     exposure_time = hdu[0].header.get("EXPTIME")
     data = hdu["SCI", ver].data
     mask = np.array(hdu["DQ", ver].data != 0, dtype=bool)
-    err = hdu["ERR", var].data
+    err = hdu["ERR", ver].data
     sky = np.nanmedian(data[~mask])
     wcs = WCS(hdu["SCI", ver].header, fobj=hdu)
 
@@ -54,7 +54,8 @@ err = Cutout2D(err, sky_coord, size=32, wcs=wcs, mode="partial", fill_value=np.n
 np.savez("my_data.npz", data=data, mask=mask, err=err, sky=sky, exposure_time=exposure_time)
 ```
 
-We also include a demo file with some example data in it at `demo_data.npz`
+The above code is available in the `load_from_fits.py` file included here. We
+also include a demo file with some example data in it at `demo_data.npz`.
 
 ### Step 3: Run the sampler
 
